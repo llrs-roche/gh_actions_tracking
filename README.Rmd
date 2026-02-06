@@ -24,7 +24,6 @@ library("gh")
 user <- "pharmaR"
 repo <- "val.repo"
 
-my_repos <- gh("GET /users/{username}/repos", username = "gaborcsardi")
 ```
 
 
@@ -76,7 +75,7 @@ info <- function(i, page) {
 }
 
 steps_i <- info(jobs_info, page = 1)
-
+library("dplyr")
 s <- steps_i |> 
   as.data.frame() |> 
   mutate(time_s = as.numeric(time_s),
@@ -94,6 +93,7 @@ small <- s |>
   summarise(.by = name, m = median(time_s)) |> 
   filter(m < 5) |> 
   select(name)
+library("ggplot2")
 s |> 
   anti_join(small) |> 
   mutate(name = fct_reorder(name, time_s)) |> 
@@ -113,7 +113,7 @@ s |>
 
 
 
-```{r pressure, echo = FALSE, fig.cap = "Time in seconds spend on a job"}
+```{r pressure2, echo = FALSE, fig.cap = "Time in seconds spend on a job"}
 s |> 
   mutate(name = fct_reorder(name, time_s)) |> 
   summarise(.by = job_id, t = sum(time_s)) |> 
