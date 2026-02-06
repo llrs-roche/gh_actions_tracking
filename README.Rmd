@@ -1,0 +1,140 @@
+---
+output: github_document
+---
+
+<!-- README.md is generated from README.Rmd. Please edit that file -->
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>"
+)
+```
+
+# gh_actions_tracking
+
+<!-- badges: start -->
+<!-- badges: end -->
+
+The goal of gh_actions_tracking is to track actions from the val.repo
+
+
+```{r cars}
+library("gh")
+user <- "pharmaR"
+repo <- "val.repo"
+
+my_repos <- gh("GET /users/{username}/repos", username = "gaborcsardi")
+```
+
+
+[List runs](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2022-11-28#get-a-workflow-run)
+
+```{r}
+Sys.setenv(GITHUB_API_URL = "https://api.github.com/repos/")
+runs <- gh("/repos/{user}/{repo}/actions/runs", branch = "multiple_job", status = "completed", user = "pharmaR", repo = "val.repo")
+
+actions <- sapply(runs$workflow_runs, function(x){simplify2array(x[c("jobs_url", "updated_at", "id", "run_number", "workflow_id")])})
+a <- t(actions)
+```
+
+
+[Endpoint](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2022-11-28#get-a-workflow-run)
+
+```{r pressure, echo = FALSE}
+id <- a[1, "id"]
+# run_info  <- gh("/repos/pharmaR/val.repo/actions/runs")
+# workflows <- sapply(run_info$workflow_runs, function(x){simplify2array(x[c("run_started_at", "updated_at", "workflow_id", "conclusion", "status", "display_title")])})
+# w <- t(workflows)
+
+run_times <- gh("/repos/pharmaR/val.repo/actions/runs/{RUN_ID}/timing", RUN_ID = id)
+
+total_time <- run_times$run_duration_ms
+jobs_info <- gh("/repos/pharmaR/val.repo/actions/runs/{RUN_ID}/jobs", RUN_ID = id, .limit = Inf)
+
+jobs <- function(j) {
+  steps <- steps(j$steps)
+  cbind(steps, job_id = j$id)
+}
+
+steps <- function(s) {
+  as <- t(simplify2array(sapply(s, unlist, FALSE, FALSE)))
+  if (identical(s,list())) {
+    return(NULL)
+  }
+  colnames(as) <- names(s[[1]])
+  aa <- as.POSIXct(as[, "completed_at"], format = "%Y-%m-%dT%TZ") - as.POSIXct(as[, "started_at"], format = "%Y-%m-%dT%TZ")
+  cbind(as, time_s = aa)
+}
+
+info <- function(i, page) {
+  jobs <- sapply(jobs_info$jobs, jobs)
+  ncols <- vapply(jobs, NCOL, numeric(1L))
+  jobs_m <- do.call(rbind, jobs[ncols == 8L])
+  jobs_n <- rep(seq_along(jobs), times = vapply(jobs, NROW, numeric(1L)))
+  cbind(jobs_m, job = jobs_n, page = page)
+}
+
+steps_i <- info(jobs_info, page = 1)
+
+s <- steps_i |> 
+  as.data.frame() |> 
+  mutate(time_s = as.numeric(time_s),
+         job = as.numeric(job),
+         job_id_n = as.numeric(job_id),
+         job_id = as.factor(job_id),
+         name = as.factor(name)
+         )
+
+stopifnot(length(unique(s$job_id)) > 100)
+
+s_metric <- filter(s, name == "Calculate Metrics")
+library("forcats")
+small <- s |> 
+  summarise(.by = name, m = median(time_s)) |> 
+  filter(m < 5) |> 
+  select(name)
+s |> 
+  anti_join(small) |> 
+  mutate(name = fct_reorder(name, time_s)) |> 
+  ggplot() + 
+  geom_jitter(aes(time_s, name, col = name), width = 0) +
+  geom_vline(xintercept = 30*60)
+```
+
+```{r}
+s |> 
+  anti_join(small) |> 
+  summarise(.by = job_id, t = sum(time_s)) |> 
+  ggplot() + 
+  geom_jitter(aes(t, "job"), width = 0) +
+  geom_vline(xintercept = 30*60)
+```
+
+
+
+```{r pressure, echo = FALSE, fig.cap = "Time in seconds spend on a job"}
+s |> 
+  mutate(name = fct_reorder(name, time_s)) |> 
+  summarise(.by = job_id, t = sum(time_s)) |> 
+  ggplot() + 
+  geom_jitter(aes(t, "job"), width = 0) +
+  geom_vline(xintercept = 30*60)
+```
+
+```{r}
+s |> 
+  mutate(job_id = fct_reorder(job_id, time_s, .fun = sum)) |>
+  ggplot() + 
+  geom_col(aes(x = job_id, y = time_s, fill = name)) +
+  geom_hline(yintercept = 30*60) +
+  coord_cartesian(expand = c(bottom = FALSE)) +
+  theme(axis.text.x = element_blank(), 
+        axis.line.x = element_blank(), 
+        panel.grid.major.x = element_blank(),
+        legend.position = "inside",
+        legend.position.inside = c(0.2, 0.5))
+
+```
+
+
