@@ -41,16 +41,7 @@ a <- t(actions)
 [Endpoint](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2022-11-28#get-a-workflow-run)
 
 ```{r pressure, echo = FALSE}
-id <- a[1, "id"]
-# run_info  <- gh("/repos/pharmaR/val.repo/actions/runs")
-# workflows <- sapply(run_info$workflow_runs, function(x){simplify2array(x[c("run_started_at", "updated_at", "workflow_id", "conclusion", "status", "display_title")])})
-# w <- t(workflows)
-
-run_times <- gh("/repos/pharmaR/val.repo/actions/runs/{RUN_ID}/timing", RUN_ID = id)
-
-total_time <- run_times$run_duration_ms
-jobs_info <- gh("/repos/pharmaR/val.repo/actions/runs/{RUN_ID}/jobs", RUN_ID = id, .limit = Inf)
-
+library("dplyr")
 jobs <- function(j) {
   steps <- steps(j$steps)
   cbind(steps, job_id = j$id)
@@ -67,27 +58,60 @@ steps <- function(s) {
 }
 
 info <- function(i, page) {
-  jobs <- sapply(jobs_info$jobs, jobs)
-  ncols <- vapply(jobs, NCOL, numeric(1L))
-  jobs_m <- do.call(rbind, jobs[ncols == 8L])
-  jobs_n <- rep(seq_along(jobs), times = vapply(jobs, NROW, numeric(1L)))
+  if (!length(i$jobs)) {
+    return(NULL)
+  }
+  jobs <- sapply(i$jobs, jobs)
+  ncols <- vapply(jobs, NCOL, 0L)
+  keep_jobs <- ncols == 8L
+  jobs <- jobs[keep_jobs]
+  jobs_m <- do.call(rbind, jobs)
+  jobs_n <- rep(seq_along(jobs), times = vapply(jobs, NROW, 0L))
   cbind(jobs_m, job = jobs_n, page = page)
 }
 
-steps_i <- info(jobs_info, page = 1)
-library("dplyr")
-s <- steps_i |> 
-  as.data.frame() |> 
-  mutate(time_s = as.numeric(time_s),
+run <- function(id) {
+  
+  message(id)
+  
+  run_times <- gh("/repos/pharmaR/val.repo/actions/runs/{RUN_ID}/timing", RUN_ID = id)
+  
+  total_time <- run_times$run_duration_ms
+  jobs_info <- tryCatch(gh("/repos/pharmaR/val.repo/actions/runs/{RUN_ID}/jobs", RUN_ID = id, .limit = Inf),
+           error = function(e) {return(NULL)})
+  if (is.null(jobs_info)) {
+    return(NULL)
+  }
+  
+  steps_i <- info(jobs_info, page = 1)
+  if (is.null(steps_i)) {
+    return(NULL)
+  }
+  s <- as.data.frame(steps_i)
+  if (is.null(s$time_s)) {
+    browser()
+  }
+  mutate(s, 
+         time_s = as.numeric(time_s),
          job = as.numeric(job),
          job_id_n = as.numeric(job_id),
          job_id = as.factor(job_id),
-         name = as.factor(name)
-         )
+         run_id = id,
+         name = as.factor(name),
+         total_time = total_time
+    )
+}
 
-stopifnot(length(unique(s$job_id)) > 100)
+l <- lapply(head(a[, "id"], 8), run)
+# run_info  <- gh("/repos/pharmaR/val.repo/actions/runs")
+# workflows <- sapply(run_info$workflow_runs, function(x){simplify2array(x[c("run_started_at", "updated_at", "workflow_id", "conclusion", "status", "display_title")])})
+# w <- t(workflows)
+ll <- do.call(rbind, l)
 
-s_metric <- filter(s, name == "Calculate Metrics")
+
+ll_metric <- filter(ll, name == "Calculate Metrics")
+s <- ll
+s_metric <- ll_metric
 library("forcats")
 small <- s |> 
   summarise(.by = name, m = median(time_s)) |> 
@@ -95,6 +119,8 @@ small <- s |>
   select(name)
 library("ggplot2")
 s |> 
+  filter_out(startsWith(as.character(name), "Update") |
+             grepl("r-lib", name)) |> 
   anti_join(small) |> 
   mutate(name = fct_reorder(name, time_s)) |> 
   ggplot() + 
@@ -105,9 +131,9 @@ s |>
 ```{r}
 s |> 
   anti_join(small) |> 
-  summarise(.by = job_id, t = sum(time_s)) |> 
+  summarise(.by = job_id, t = sum(time_s), id = unique(run_id)) |> 
   ggplot() + 
-  geom_jitter(aes(t, "job"), width = 0) +
+  geom_jitter(aes(t, id), width = 0) +
   geom_vline(xintercept = 30*60)
 ```
 
@@ -116,15 +142,16 @@ s |>
 ```{r pressure2, echo = FALSE, fig.cap = "Time in seconds spend on a job"}
 s |> 
   mutate(name = fct_reorder(name, time_s)) |> 
-  summarise(.by = job_id, t = sum(time_s)) |> 
+  summarise(.by = job_id, t = sum(time_s), id = unique(run_id)) |> 
   ggplot() + 
-  geom_jitter(aes(t, "job"), width = 0) +
+  geom_jitter(aes(t, id), width = 0) +
   geom_vline(xintercept = 30*60)
 ```
 
 ```{r}
 s |> 
   mutate(job_id = fct_reorder(job_id, time_s, .fun = sum)) |>
+  filter_out(startsWith(as.character(name), "Update") | grepl("r-lib", as.character(name))) |> 
   ggplot() + 
   geom_col(aes(x = job_id, y = time_s, fill = name)) +
   geom_hline(yintercept = 30*60) +
@@ -137,4 +164,44 @@ s |>
 
 ```
 
+```{r}
+s |> 
+  filter(name %in% c("Install Dependencies", "Calculate Metrics", "Upload Metrics Artifacts")) |> 
+  ggplot() +
+  geom_boxplot(aes(name, time_s)) +
+  geom_hline(yintercept = 30*60)
+```
+
+# Weird jobs
+
+They haven't calculated metrics or couldn't be installed:
+
+```{r}
+ji <- s |> 
+  summarise(.by = job_id, n = n_distinct(name)) |> 
+  filter(n != 9) |> 
+  pull(job_id)
+
+s |> 
+  filter(job_id %in% ji) |> 
+  select(job_id, name, time_s) |> 
+  droplevels() |> 
+  tidyr::complete(name, job_id) |> 
+  filter(.by = name, any(is.na(time_s))) |> 
+  tidyr::pivot_wider(names_from = name, values_from = time_s) |> 
+  View()
+
+s |> 
+  filter(job_id %in% ji) |> 
+  mutate(job_id = fct_reorder(job_id, time_s, .fun = sum)) |>
+  ggplot() + 
+  geom_col(aes(x = job_id, y = time_s, fill = name)) +
+  coord_cartesian(expand = c(bottom = FALSE)) +
+  theme(axis.text.x = element_blank(), 
+        axis.line.x = element_blank(), 
+        panel.grid.major.x = element_blank(),
+        legend.position = "inside",
+        legend.position.inside = c(0.2, 0.5)) +
+  gghighlight::gghighlight(name %in% c("Dependencies"))
+```
 
